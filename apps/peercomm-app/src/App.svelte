@@ -76,15 +76,6 @@
     if (!roomId) return;
     currentView = "waiting";
     localPeerId = await signaling.getPeerId();
-    await setupListeners();
-    try {
-      await signaling.connectSignaling(roomId, serverUrl);
-      await signaling.startLanDiscovery();
-    } catch (e) {
-      alert("Failed to connect: " + e);
-      leaveCall();
-      return;
-    }
 
     pcManager = new PeerConnectionManager({
       onRemoteStream: (stream) => {
@@ -116,6 +107,16 @@
 
     const localStream = await pcManager.startCamera(true, true);
     if (localVideoEl) localVideoEl.srcObject = localStream;
+
+    await setupListeners();
+    try {
+      await signaling.connectSignaling(roomId, serverUrl);
+      await signaling.startLanDiscovery();
+    } catch (e) {
+      alert("Failed to connect: " + e);
+      leaveCall();
+      return;
+    }
   }
 
   function leaveCall() {
