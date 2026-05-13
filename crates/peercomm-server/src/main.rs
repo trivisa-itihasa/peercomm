@@ -78,6 +78,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     // Check room capacity (MVP: max 2 peers)
                     if let Some(room_peers) = rooms.get(&rid) {
                         if room_peers.len() >= 2 {
+                            warn!("Peer {} rejected: room {} is full", pid.0, rid.0);
                             let _ = tx.send(Message::Text(
                                 serde_json::to_string(&ServerMessage::Error {
                                     message: "Room is full".to_string(),
@@ -93,7 +94,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     peers.insert(pid.clone(), tx.clone());
                     rooms.entry(rid.clone()).or_default().push(pid.clone());
 
-                    info!("Peer {} joined room {}", pid.0, rid.0);
+                    info!("Peer {} joined room {} (peers in room: {})", pid.0, rid.0, rooms.get(&rid).map(|v| v.len()).unwrap_or(0));
 
                     // Notify other peer(s) in the room
                     if let Some(room_peers) = rooms.get(&rid) {
@@ -105,12 +106,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                             peer_id: pid.clone(),
                                         }).unwrap()
                                     ));
+                                    info!("Notified peer {} that {} joined", other.0, pid.0);
                                 }
                                 let _ = tx.send(Message::Text(
                                     serde_json::to_string(&ServerMessage::PeerJoined {
                                         peer_id: other.clone(),
                                     }).unwrap()
                                 ));
+                                info!("Notified peer {} that {} is already in room", pid.0, other.0);
                             }
                         }
                     }

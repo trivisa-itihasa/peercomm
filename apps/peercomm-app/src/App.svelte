@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
-  import { PeerConnectionManager } from "./lib/webrtc";
+  import { onDestroy, onMount } from "svelte";
   import * as signaling from "./lib/signaling";
-  import type { SignalPayload, StatsInfo, LanPeerEvent } from "./lib/types";
 
   let currentView = $state<"home" | "waiting" | "call">("home");
   let roomId = $state("");
@@ -10,56 +8,32 @@
   let localPeerId = $state("");
   let remotePeerId = $state<string | null>(null);
   let connectionState = $state("");
-  let stats = $state<StatsInfo | null>(null);
-  let isMuted = $state(false);
-  let isVideoOff = $state(false);
-  let isScreenSharing = $state(false);
-  let showStats = $state(false);
-  let showSettings = $state(false);
-  let settings = $state({ width: 1280, height: 720, frameRate: 30 });
 
-  let localVideoEl = $state<HTMLVideoElement | null>(null);
-  let remoteVideoEl = $state<HTMLVideoElement | null>(null);
+  let localStreamUrl = $state<string | null>(null);
+  let remoteStreamUrl = $state<string | null>(null);
 
-  let pcManager = $state<PeerConnectionManager | null>(null);
+  const TEST_ROOM_ID = import.meta.env.VITE_PEERCOMM_TEST_ROOM;
+
   let unlistenFns: (() => void)[] = [];
 
   async function setupListeners() {
-    const fn1 = await signaling.onPeerJoined(async (peer) => {
+    const fn1 = await signaling.onPeerJoined((peer) => {
+      console.log("[PeerComm] Peer joined:", peer, "local:", localPeerId);
       remotePeerId = peer;
-      if (pcManager) {
-        const offer = await pcManager.createOffer();
-        await signaling.sendSignal(peer, { type: "offer", sdp: offer.sdp! });
-      }
     });
     const fn2 = await signaling.onPeerLeft(() => {
+      console.log("[PeerComm] Peer left");
       remotePeerId = null;
       leaveCall();
     });
-    const fn3 = await signaling.onSignalReceived(async (from, payload) => {
-      if (!pcManager) return;
-      if (payload.type === "offer" && payload.sdp) {
-        remotePeerId = from;
-        const answer = await pcManager.createAnswer({ type: "offer", sdp: payload.sdp });
-        await signaling.sendSignal(from, { type: "answer", sdp: answer.sdp! });
-      } else if (payload.type === "answer" && payload.sdp) {
-        await pcManager.setRemoteDescription({ type: "answer", sdp: payload.sdp });
-      } else if (payload.type === "ice_candidate" && payload.candidate) {
-        await pcManager.addIceCandidate({
-          candidate: payload.candidate,
-          sdpMid: payload.sdpMid,
-          sdpMLineIndex: payload.sdpMLineIndex ?? undefined,
-        });
+    const fn3 = await signaling.onConnectionStateChange((state) => {
+      connectionState = state;
+      if (state === "connected") {
+        currentView = "call";
       }
     });
-    const fn4 = await signaling.onLanPeerDiscovered((ev: LanPeerEvent) => {
-      console.log("LAN peer discovered:", ev);
-      // Optional: inject host candidate for direct LAN connection
-      pcManager?.addLocalIceCandidate({
-        candidate: `candidate:1 1 UDP 2130706431 ${ev.address} 5000 typ host`,
-        sdpMid: "0",
-        sdpMLineIndex: 0,
-      });
+    const fn4 = await signaling.onRemoteStreamReady(() => {
+      console.log("[PeerComm] Remote stream ready");
     });
     unlistenFns = [fn1, fn2, fn3, fn4];
   }
@@ -74,99 +48,63 @@
 
   async function joinRoom() {
     if (!roomId) return;
+    console.log("[PeerComm] Joining room:", roomId);
     currentView = "waiting";
     localPeerId = await signaling.getPeerId();
-
-    pcManager = new PeerConnectionManager({
-      onRemoteStream: (stream) => {
-        if (remoteVideoEl) remoteVideoEl.srcObject = stream;
-      },
-      onConnectionStateChange: (state) => {
-        connectionState = state;
-        if (state === "connected") {
-          currentView = "call";
-          pcManager?.startStatsCollection();
-        } else if (state === "failed" || state === "disconnected") {
-          // Auto reconnect is handled by backend command reconnect, but here we just update UI
-        }
-      },
-      onIceCandidate: (candidate) => {
-        if (remotePeerId) {
-          signaling.sendSignal(remotePeerId, {
-            type: "ice_candidate",
-            candidate: candidate.candidate,
-            sdpMid: candidate.sdpMid,
-            sdpMLineIndex: candidate.sdpMLineIndex ?? null,
-          });
-        }
-      },
-      onStatsUpdate: (s) => {
-        stats = s;
-      },
-    });
-
-    const localStream = await pcManager.startCamera(true, true);
-    if (localVideoEl) localVideoEl.srcObject = localStream;
+    console.log("[PeerComm] Local peer ID:", localPeerId);
 
     await setupListeners();
+
     try {
-      await signaling.connectSignaling(roomId, serverUrl);
-      await signaling.startLanDiscovery();
+      const connectedPeerId = await signaling.connectSignaling(roomId, serverUrl);
+      console.log("[PeerComm] Connected to signaling server, peer ID:", connectedPeerId);
     } catch (e) {
+      console.error("[PeerComm] Failed to connect to signaling server:", e);
       alert("Failed to connect: " + e);
       leaveCall();
       return;
     }
+
+    try {
+      const urls = await signaling.startCall();
+      localStreamUrl = urls.local;
+      remoteStreamUrl = urls.remote;
+      console.log("[PeerComm] Call started, stream URLs:", urls);
+    } catch (e) {
+      console.error("[PeerComm] Failed to start call:", e);
+      alert("Failed to start call: " + e);
+      leaveCall();
+      return;
+    }
+
+    try {
+      await signaling.startLanDiscovery();
+      console.log("[PeerComm] LAN discovery started");
+    } catch (e) {
+      console.warn("[PeerComm] LAN discovery failed (non-critical):", e);
+    }
   }
 
   function leaveCall() {
-    pcManager?.close();
-    pcManager = null;
-    remotePeerId = null;
+    signaling.stopCall();
     signaling.disconnect();
     signaling.stopLanDiscovery();
     unlistenFns.forEach((f) => f());
     unlistenFns = [];
     currentView = "home";
     connectionState = "";
-    stats = null;
-    isMuted = false;
-    isVideoOff = false;
-    isScreenSharing = false;
+    localStreamUrl = null;
+    remoteStreamUrl = null;
   }
 
-  async function toggleMute() {
-    const audioTrack = pcManager?.getLocalStream()?.getAudioTracks()[0];
-    if (audioTrack) {
-      audioTrack.enabled = !audioTrack.enabled;
-      isMuted = !audioTrack.enabled;
+  onMount(() => {
+    console.log("[PeerComm] onMount, TEST_ROOM_ID:", TEST_ROOM_ID);
+    if (TEST_ROOM_ID) {
+      console.log("[PeerComm] Auto-joining test room:", TEST_ROOM_ID);
+      roomId = TEST_ROOM_ID;
+      joinRoom();
     }
-  }
-
-  async function toggleVideo() {
-    const videoTrack = pcManager?.getLocalStream()?.getVideoTracks()[0];
-    if (videoTrack) {
-      videoTrack.enabled = !videoTrack.enabled;
-      isVideoOff = !videoTrack.enabled;
-    }
-  }
-
-  async function toggleScreenShare() {
-    if (isScreenSharing) {
-      await pcManager?.stopScreenShare();
-      isScreenSharing = false;
-      if (localVideoEl) localVideoEl.srcObject = pcManager?.getLocalStream() ?? null;
-    } else {
-      await pcManager?.startScreenShare();
-      isScreenSharing = true;
-      if (localVideoEl) localVideoEl.srcObject = pcManager?.getLocalStream() ?? null;
-    }
-  }
-
-  async function applySettings() {
-    await pcManager?.applyVideoConstraints(settings.width, settings.height, settings.frameRate);
-    showSettings = false;
-  }
+  });
 
   onDestroy(() => {
     leaveCall();
@@ -203,70 +141,29 @@
   {:else if currentView === "call"}
     <div class="call">
       <div class="videos">
-        <video
-          bind:this={remoteVideoEl}
-          class="remote"
-          autoplay
-          playsinline
-        ></video>
-        <video
-          bind:this={localVideoEl}
-          class="local"
-          autoplay
-          playsinline
-          muted
-        ></video>
+        {#if remoteStreamUrl}
+          <img
+            src={remoteStreamUrl}
+            class="remote"
+            alt="Remote video"
+          />
+        {:else}
+          <div class="remote placeholder">Waiting for remote video...</div>
+        {/if}
+        {#if localStreamUrl}
+          <img
+            src={localStreamUrl}
+            class="local"
+            alt="Local video"
+          />
+        {:else}
+          <div class="local placeholder">No local video</div>
+        {/if}
       </div>
-
-      {#if showStats && stats}
-        <div class="stats">
-          <div>Ping: {stats.ping} ms</div>
-          <div>In: {stats.inboundBitrate} Mbps</div>
-          <div>Out: {stats.outboundBitrate} Mbps</div>
-          <div>Res: {stats.width}x{stats.height} @{stats.fps}fps</div>
-          <div>Codec: {stats.codec}</div>
-          <div>Lost: {stats.packetsLost}</div>
-        </div>
-      {/if}
 
       <div class="controls">
-        <button onclick={toggleMute}>{isMuted ? "Unmute" : "Mute"}</button>
-        <button onclick={toggleVideo}>{isVideoOff ? "Video On" : "Video Off"}</button>
-        <button onclick={toggleScreenShare}>
-          {isScreenSharing ? "Stop Share" : "Share Screen"}
-        </button>
-        <button onclick={() => (showStats = !showStats)}>Stats</button>
-        <button onclick={() => (showSettings = true)}>Settings</button>
-        <button class="danger" onclick={leaveCall}>End</button>
+        <button class="danger" onclick={leaveCall}>End Call</button>
       </div>
-
-      {#if showSettings}
-        <div class="modal">
-          <div class="modal-content">
-            <h3>Video Settings</h3>
-            <label>
-              Resolution
-              <select bind:value={settings.width}>
-                <option value={640}>640x480</option>
-                <option value={1280}>1280x720</option>
-                <option value={1920}>1920x1080</option>
-              </select>
-            </label>
-            <label>
-              Frame Rate
-              <select bind:value={settings.frameRate}>
-                <option value={15}>15 fps</option>
-                <option value={30}>30 fps</option>
-                <option value={60}>60 fps</option>
-              </select>
-            </label>
-            <div class="modal-actions">
-              <button onclick={applySettings}>Apply</button>
-              <button onclick={() => (showSettings = false)}>Cancel</button>
-            </div>
-          </div>
-        </div>
-      {/if}
     </div>
   {/if}
 </main>
@@ -336,6 +233,7 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
   }
   .local {
     position: absolute;
@@ -347,6 +245,14 @@
     border: 2px solid rgba(255,255,255,0.2);
     object-fit: cover;
     background: #111;
+    display: block;
+  }
+  .placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #888;
+    font-size: 0.9rem;
   }
   .controls {
     display: flex;
@@ -354,52 +260,5 @@
     justify-content: center;
     padding: 0.75rem;
     background: #1a1a22;
-  }
-  .stats {
-    position: absolute;
-    top: 1rem;
-    left: 1rem;
-    background: rgba(0,0,0,0.7);
-    padding: 0.75rem;
-    border-radius: 8px;
-    font-size: 0.85rem;
-    font-family: monospace;
-    line-height: 1.4;
-    pointer-events: none;
-  }
-  .modal {
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,0.6);
-    display: grid;
-    place-items: center;
-    z-index: 10;
-  }
-  .modal-content {
-    background: #1a1a22;
-    padding: 1.5rem;
-    border-radius: 12px;
-    min-width: 260px;
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-  .modal-actions {
-    display: flex;
-    gap: 0.5rem;
-    justify-content: flex-end;
-  }
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    font-size: 0.9rem;
-  }
-  select {
-    padding: 0.4rem;
-    border-radius: 6px;
-    border: 1px solid #333;
-    background: #111;
-    color: inherit;
   }
 </style>

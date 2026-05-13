@@ -11,14 +11,3 @@ export interface LanPeerEvent {
   peer_id: string;
   address: string;
 }
-
-export interface StatsInfo {
-  ping: number;
-  inboundBitrate: number;
-  outboundBitrate: number;
-  width: number;
-  height: number;
-  fps: number;
-  codec: string;
-  packetsLost: number;
-}

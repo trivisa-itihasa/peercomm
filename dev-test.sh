@@ -134,12 +134,15 @@ fi
 
 cd apps/peercomm-app
 
+export VITE_PEERCOMM_TEST_ROOM="devtest-$(date +%s)"
+echo "🔑 Auto-join test room ID: $VITE_PEERCOMM_TEST_ROOM"
+
 echo "🚀 Starting PeerComm app (window 1) on default port..."
 npm run tauri dev > "$LOG_DIR/app1.log" 2>&1 &
 APP1_PID=$!
 echo "$APP1_PID" >> "$PID_FILE"
 
-sleep 8
+sleep 15
 
 echo "🚀 Starting PeerComm app (window 2) on port 5174 with separate build dir..."
 

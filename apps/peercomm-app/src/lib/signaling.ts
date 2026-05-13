@@ -26,6 +26,18 @@ export async function stopLanDiscovery(): Promise<void> {
   return await invoke("stop_lan_discovery");
 }
 
+export async function startCall(): Promise<{ local: string; remote: string }> {
+  return await invoke("start_call");
+}
+
+export async function stopCall(): Promise<void> {
+  return await invoke("stop_call");
+}
+
+export async function getStreamUrls(): Promise<{ local: string; remote: string } | null> {
+  return await invoke("get_stream_urls");
+}
+
 export async function onPeerJoined(callback: (peerId: string) => void): Promise<UnlistenFn> {
   return listen("peer_joined", (event) => callback(event.payload as string));
 }
@@ -47,4 +59,16 @@ export async function onLanPeerDiscovered(
   callback: (event: LanPeerEvent) => void
 ): Promise<UnlistenFn> {
   return listen("lan_peer_discovered", (event) => callback(event.payload as LanPeerEvent));
+}
+
+export async function onConnectionStateChange(
+  callback: (state: string) => void
+): Promise<UnlistenFn> {
+  return listen("connection_state_changed", (event) => callback(event.payload as string));
+}
+
+export async function onRemoteStreamReady(
+  callback: () => void
+): Promise<UnlistenFn> {
+  return listen("remote_stream_ready", () => callback());
 }
